@@ -4,3 +4,10 @@
 	box-sizing: border-box;
 	font-family: Inter, sans-serif;
 }
+
+#root {
+	/* max-width: ; */
+	margin: 0 auto;
+	/* padding: 2rem; */
+	text-align: center;
+}

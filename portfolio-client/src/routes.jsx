@@ -16,6 +16,8 @@ import FAQ from './pages/FAQ/FAQ'
 import FirstLoginPage from './pages/FirstLoginPage/FirstLoginPage'
 import GoogleAuthCallback from './pages/GoogleAuthCallback.jsx'
 import Home from './pages/Home/Home'
+import { LandingPage } from './pages/landing-page/index.jsx'
+import { LandingPage2 } from './pages/landing-page2/index.jsx'
 import LinkExpired from './pages/LinkExpired/LinkExpired'
 import Login from './pages/Login/Login'
 import MailService from './pages/MailService/MailService.jsx'
@@ -150,6 +152,8 @@ const AppRoutes = () => {
 				<Route path='/link-expired' element={<LinkExpired />} />
 				<Route path='*' element={<NotFound lang={language} />} />
 				<Route path='/login' element={<Login />} />
+				<Route path='/landing' element={<LandingPage />} />
+				<Route path='/landing2' element={<LandingPage2 />} />
 				<Route path='/logout' element={<LogOut updateUser={updateUser} />} />
 				<Route path='/FirstloginPage' element={<FirstLoginPage />} />
 				<Route path='/google/callback' element={<GoogleAuthCallback />} />
