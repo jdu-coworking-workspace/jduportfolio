@@ -1,12 +1,16 @@
-import Cookies from 'js-cookie'
+import { useContext } from 'react'
 import { Navigate } from 'react-router-dom'
 import PropTypes from 'prop-types'
+import { UserContext } from '../contexts/UserContext'
 
 const ProtectedRoute = ({ children, allowedRoles }) => {
-	const token = Cookies.get('token')
-	const userRole = Cookies.get('userType')
+	const { role: userRole, activeUser, isInitializing } = useContext(UserContext)
 
-	if (!token) {
+	if (isInitializing) {
+		return null
+	}
+
+	if (!userRole || !activeUser) {
 		return <Navigate to='/login' />
 	} else if (allowedRoles && !allowedRoles.includes(userRole)) {
 		return <Navigate to='/unauthorized' />

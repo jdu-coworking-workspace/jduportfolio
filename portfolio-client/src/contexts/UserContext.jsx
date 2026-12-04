@@ -19,7 +19,7 @@ export const UserProvider = ({ children }) => {
 	const [activeUser, setActiveUser] = useState(readSessionUser)
 	const [language, setLanguage] = useState(localStorage.getItem('language') || 'ja')
 	const [isInitializing, setIsInitializing] = useState(() => {
-		return !sessionStorage.getItem('role') && !!Cookies.get('token')
+		return (!sessionStorage.getItem('role') || !sessionStorage.getItem('loginUser')) && !!Cookies.get('userType')
 	})
 
 	const fetchAndSetUser = async () => {
@@ -27,7 +27,7 @@ export const UserProvider = ({ children }) => {
 		const loginUser = sessionStorage.getItem('loginUser')
 
 		// If sessionStorage is empty but cookies exist, sync from backend
-		if ((!userRole || !loginUser) && Cookies.get('token') && Cookies.get('userType')) {
+		if ((!userRole || !loginUser) && Cookies.get('userType')) {
 			try {
 				const response = await fetch('/api/auth/me', {
 					credentials: 'include',
@@ -38,7 +38,6 @@ export const UserProvider = ({ children }) => {
 
 					sessionStorage.setItem('role', cookieUserType)
 					sessionStorage.setItem('loginUser', JSON.stringify(userData))
-					sessionStorage.setItem('token', Cookies.get('token'))
 
 					setRole(cookieUserType)
 					setUserId(userData.id)
@@ -61,6 +60,7 @@ export const UserProvider = ({ children }) => {
 	}
 
 	useEffect(() => {
+		sessionStorage.removeItem('token')
 		if (isInitializing) {
 			fetchAndSetUser()
 		}

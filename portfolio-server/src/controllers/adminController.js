@@ -3,11 +3,17 @@ const AdminService = require('../services/adminService')
 const SettingsService = require('../services/settingService')
 const { Student } = require('../models')
 
+const serializeAdmin = admin => {
+	const data = admin.get({ plain: true })
+	delete data.password
+	return data
+}
+
 class AdminController {
 	static async create(req, res) {
 		try {
 			const admin = await AdminService.createAdmin(req.body)
-			res.status(201).json(admin)
+			res.status(201).json(serializeAdmin(admin))
 		} catch (error) {
 			res.status(400).json({ error: error.message })
 		}
@@ -33,7 +39,7 @@ class AdminController {
 				return acc
 			}, {})
 
-			res.status(200).json(response)
+			res.status(200).json(serializeAdmin(response))
 		} catch (error) {
 			res.status(400).json({ error: error.message })
 		}
@@ -107,7 +113,7 @@ class AdminController {
 				response.dataValues[key] = setting.dataValues.value
 			}
 
-			res.status(200).json(response)
+			res.status(200).json(serializeAdmin(response))
 		} catch (error) {
 			res.status(400).json({ error: error.message })
 		}

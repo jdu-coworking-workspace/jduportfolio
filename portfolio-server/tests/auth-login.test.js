@@ -110,4 +110,14 @@ describe('AuthService Login Tracking', () => {
 			reason: 'User not found',
 		})
 	})
+
+	test('JWT cookie is HttpOnly and logout clears it with matching options', () => {
+		const res = createRes()
+
+		AuthService.setAuthCookies(res, 'test-jwt-token', 'Admin')
+		AuthService.logout(res)
+
+		expect(res.cookie).toHaveBeenCalledWith('token', 'test-jwt-token', expect.objectContaining({ httpOnly: true }))
+		expect(res.clearCookie).toHaveBeenCalledWith('token', expect.objectContaining({ httpOnly: true }))
+	})
 })

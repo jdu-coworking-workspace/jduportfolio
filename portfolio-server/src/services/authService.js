@@ -193,7 +193,7 @@ class AuthService {
 		const expiresAt = new Date(Date.now() + ttlMs)
 
 		res.cookie('token', token, {
-			httpOnly: false,
+			httpOnly: true,
 			secure: process.env.NODE_ENV === 'production',
 			expires: expiresAt,
 		})
@@ -206,7 +206,7 @@ class AuthService {
 
 	static async logout(res) {
 		res.clearCookie('token', {
-			httpOnly: false,
+			httpOnly: true,
 			secure: process.env.NODE_ENV === 'production',
 		})
 		res.clearCookie('userType', {

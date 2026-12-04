@@ -56,17 +56,12 @@ const GoogleAuthCallback = () => {
 			return
 		}
 
-		// Extract token and userType from cookies
-		const getCookie = name => {
-			const value = `; ${document.cookie}`
-			const parts = value.split(`; ${name}=`)
-			if (parts.length === 2) return parts.pop().split(';').shift()
-		}
+		const userType = document.cookie
+			.split('; ')
+			.find(cookie => cookie.startsWith('userType='))
+			?.split('=')[1]
 
-		const token = getCookie('token')
-		const userType = getCookie('userType')
-
-		if (token && userType) {
+		if (userType) {
 			// Get user data from backend
 			fetch('/api/auth/me', {
 				credentials: 'include',
@@ -74,7 +69,6 @@ const GoogleAuthCallback = () => {
 				.then(async res => {
 					if (res.ok) {
 						const userData = await res.json()
-						sessionStorage.setItem('token', token)
 						sessionStorage.setItem('role', userType)
 						sessionStorage.setItem('loginUser', JSON.stringify(userData))
 						updateUser()

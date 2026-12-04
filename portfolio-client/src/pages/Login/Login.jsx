@@ -5,7 +5,6 @@ import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined'
 import WarningIcon from '@mui/icons-material/Warning'
 import CloseIcon from '@mui/icons-material/Close'
 import { Button } from '@mui/material'
-import Cookies from 'js-cookie'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import logo from '../../assets/logo.png'
@@ -67,14 +66,7 @@ const Login = () => {
 			const response = await axios.post('/api/auth/login', { email, password })
 
 			const { userType, userData } = response.data
-			const token = Cookies.get('token')
-			// Set token and userType as cookies (ensure these are set properly)
-			// const expiresAt = new Date();
-			// expiresAt.setTime(expiresAt.getTime() + (1 * 60 * 60 * 1000)); //expires at 1h
-			// Cookies.set('token', token, { expires: expiresAt, secure: true, sameSite: 'Strict' });
-			// Cookies.set('userType', userType, { expires: expiresAt, secure: true, sameSite: 'Strict' });
-
-			sessionStorage.setItem('token', token)
+			sessionStorage.removeItem('token')
 			sessionStorage.setItem('role', userType)
 			sessionStorage.setItem('loginUser', JSON.stringify(userData))
 			updateUser()
