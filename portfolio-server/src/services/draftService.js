@@ -969,11 +969,13 @@ class DraftService {
 			console.log('=== SUBMIT: No live profile found ===')
 		}
 
+		const submittedAt = new Date()
 		if (pendingDraft) {
 			// Update existing pending draft
 			pendingDraft.profile_data = draft.profile_data
 			pendingDraft.changed_fields = changedFieldsVsLive // Use live comparison
 			pendingDraft.status = 'submitted'
+			pendingDraft.submitted_at = submittedAt
 			pendingDraft.submit_count += 1
 			pendingDraft.comments = null
 			pendingDraft.reviewed_by = null
@@ -986,6 +988,7 @@ class DraftService {
 				profile_data: draft.profile_data,
 				changed_fields: changedFieldsVsLive, // Use live comparison
 				status: 'submitted',
+				submitted_at: submittedAt,
 				submit_count: 1,
 			})
 		}

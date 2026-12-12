@@ -617,7 +617,7 @@ const Setting = () => {
 
 	const getCompanyName = () => {
 		if (role === 'Recruiter') {
-			return user.company_name || '株式会社デジタル・ナレッジ'
+			return user.company?.company_name || '未所属'
 		}
 		return ''
 	}

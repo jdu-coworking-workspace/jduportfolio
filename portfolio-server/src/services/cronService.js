@@ -6,34 +6,82 @@ const { sendBulkEmails } = require('../utils/emailService')
 const { Op } = require('sequelize')
 const MailServiceService = require('./mailServiceService')
 
+const TASHKENT_TIME_ZONE = 'Asia/Tashkent'
+
+const getDateParts = (date, timeZone) =>
+	Object.fromEntries(
+		new Intl.DateTimeFormat('en-US', {
+			timeZone,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+		})
+			.formatToParts(date)
+			.filter(part => part.type !== 'literal')
+			.map(({ type, value }) => [type, Number(value)])
+	)
+
+const localMidnightToUtc = (year, month, day, timeZone) => {
+	const wallClock = Date.UTC(year, month - 1, day)
+	const parts = Object.fromEntries(
+		new Intl.DateTimeFormat('en-US', {
+			timeZone,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+			hourCycle: 'h23',
+		})
+			.formatToParts(new Date(wallClock))
+			.filter(part => part.type !== 'literal')
+			.map(({ type, value }) => [type, Number(value)])
+	)
+	const localAsUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second)
+	return new Date(wallClock - (localAsUtc - wallClock))
+}
+
 class CronService {
+	static getPreviousTashkentDayRange(now = new Date()) {
+		const currentDay = getDateParts(now, TASHKENT_TIME_ZONE)
+		const previousDay = new Date(Date.UTC(currentDay.year, currentDay.month - 1, currentDay.day - 1))
+		const year = previousDay.getUTCFullYear()
+		const month = previousDay.getUTCMonth() + 1
+		const day = previousDay.getUTCDate()
+		const nextDay = new Date(Date.UTC(year, month - 1, day + 1))
+
+		return {
+			summaryDate: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+			startOfDay: localMidnightToUtc(year, month, day, TASHKENT_TIME_ZONE),
+			endExclusive: localMidnightToUtc(nextDay.getUTCFullYear(), nextDay.getUTCMonth() + 1, nextDay.getUTCDate(), TASHKENT_TIME_ZONE),
+		}
+	}
+
 	/**
-	 * "submitted" statusidagi bugungi draft'lar haqida yaponiyalik staff'larga email jo'natadi.
+	 * Kecha topshirilgan draft'lar haqida yaponiyalik staff'larga email jo'natadi.
 	 */
-	static async sendTodaysDraftsSummary() {
+	static async sendTodaysDraftsSummary(now = new Date()) {
 		console.log('🚀 Running daily draft summary job for Japanese staff...')
 
 		try {
-			// 1. Bugungi kunning boshlanishi va oxirini aniqlash
-			const now = new Date()
-			const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0)
-			const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59)
+			const { summaryDate, startOfDay, endExclusive } = CronService.getPreviousTashkentDayRange(now)
 
-			// 2. Bugun topshirilgan draft'larni olish
+			// 1. Kecha (Toshkent vaqti) topshirilgan draft'larni olish
 			const drafts = await sequelize.query(
 				`
                 SELECT DISTINCT ON (student_id) * FROM "Drafts"
-                WHERE status = 'submitted' AND "updated_at" >= :startOfDay AND "updated_at" <= :endOfDay
-                ORDER BY student_id, "updated_at" DESC;
+                WHERE "submitted_at" >= :startOfDay AND "submitted_at" < :endExclusive
+                ORDER BY student_id, "submitted_at" DESC;
                 `,
 				{
-					replacements: { startOfDay, endOfDay },
+					replacements: { startOfDay, endExclusive },
 					type: sequelize.QueryTypes.SELECT,
 				}
 			)
 
 			if (drafts.length === 0) {
-				console.log('✅ No new drafts submitted today. Job finished.')
+				console.log(`✅ No draft submissions found for ${summaryDate}. Job finished.`)
 				return
 			}
 
@@ -49,7 +97,8 @@ class CronService {
 			}
 
 			const staffEmails = staffMembers.map(staff => staff.email)
-			const todayFormatted = now.toLocaleDateString('ja-JP', {
+			const summaryDateFormatted = new Date(`${summaryDate}T00:00:00Z`).toLocaleDateString('ja-JP', {
+				timeZone: TASHKENT_TIME_ZONE,
 				year: 'numeric',
 				month: '2-digit',
 				day: '2-digit',
@@ -59,7 +108,7 @@ class CronService {
 			const emailHtmlBody = `
             <div style="font-family: Arial, sans-serif; padding: 20px; line-height: 1.5;">
                 <h2 style="color: #333;">📑 以下の学生たちがプロフィール情報を送信しました</h2>
-                <p style="color: #555;">本日提出された情報:</p>
+                <p style="color: #555;">昨日提出された情報 (${summaryDateFormatted}):</p>
                 <table style="width: 100%; border-collapse: collapse; margin-top: 10px;">
                     <thead>
                         <tr style="background-color: #f2f2f2;">
@@ -74,7 +123,7 @@ class CronService {
                         <tr>
                             <td style="border: 1px solid #ddd; padding: 10px;">${draft.student_id || '不明'}</td>
                             {/* >>> YAXSHILANISH: Sana yapon auditoriyasi uchun qulay formatda chiqarilmoqda <<< */}
-                            <td style="border: 1px solid #ddd; padding: 10px;">${new Date(draft.updated_at).toLocaleString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</td>
+                            <td style="border: 1px solid #ddd; padding: 10px;">${new Date(draft.submitted_at).toLocaleString('ja-JP', { timeZone: TASHKENT_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</td>
                         </tr>
                         `
 													)
@@ -90,8 +139,8 @@ class CronService {
 			// >>> O'ZGARISH: Email sarlavhasi va matni yapon tiliga o'zgartirildi <<<
 			const emailTasks = staffEmails.map(email => ({
 				to: email,
-				subject: `📩 本日提出された学生の情報 (${todayFormatted})`,
-				text: `本日提出された学生情報の一覧`,
+				subject: `📩 昨日提出された学生の情報 (${summaryDateFormatted})`,
+				text: `昨日提出された学生情報の一覧 (${summaryDateFormatted})`,
 				html: emailHtmlBody,
 			}))
 
