@@ -1,6 +1,7 @@
 jest.mock('../src/models', () => ({
 	Recruiter: {
 		findByPk: jest.fn(),
+		findAll: jest.fn(),
 		create: jest.fn(),
 		findOne: jest.fn(),
 		destroy: jest.fn(),
@@ -12,6 +13,7 @@ jest.mock('../src/models', () => ({
 		findOrCreate: jest.fn(),
 		update: jest.fn(),
 		create: jest.fn(),
+		destroy: jest.fn(),
 	},
 	sequelize: {
 		transaction: jest.fn(),
@@ -57,13 +59,21 @@ const createRes = () => {
 }
 
 describe('Recruiter/Company/Kintone main flows', () => {
+	let originalNodeEnv
+
 	beforeEach(() => {
 		jest.clearAllMocks()
 		jest.restoreAllMocks()
+		originalNodeEnv = process.env.NODE_ENV
 		sequelize.transaction.mockImplementation(async callback => callback({ id: 'tx-1' }))
 	})
 
+	afterEach(() => {
+		process.env.NODE_ENV = originalNodeEnv
+	})
+
 	test('Admin can create Company and linked Recruiter (Kintone-first)', async () => {
+		process.env.NODE_ENV = 'production'
 		const createdCompany = { id: 10, company_name: 'Alpha LLC' }
 		const createdRecruiter = { id: 99, setDataValue: jest.fn() }
 
@@ -98,6 +108,7 @@ describe('Recruiter/Company/Kintone main flows', () => {
 	})
 
 	test('Admin can create Recruiter without company (companyId: null)', async () => {
+		process.env.NODE_ENV = 'production'
 		const createdRecruiter = { id: 101, setDataValue: jest.fn() }
 		toKintoneRecord.mockReturnValue({ recruiterEmail: { value: 'solo@example.com' } })
 		extractKintoneId.mockReturnValue('502')
@@ -122,7 +133,8 @@ describe('Recruiter/Company/Kintone main flows', () => {
 	})
 
 	test('Admin can create Recruiter with inline new Company and become parent recruiter', async () => {
-		const newCompany = { id: 35, company_name: 'BrandNew Co', parent_recruiter_id: null }
+		process.env.NODE_ENV = 'production'
+		const newCompany = { id: 35, company_name: 'BrandNew Co', parent_recruiter_id: null, update: jest.fn().mockResolvedValue(true) }
 		const createdRecruiter = { id: 102, setDataValue: jest.fn() }
 		Company.findOrCreate.mockResolvedValueOnce([newCompany, true])
 		Company.findByPk.mockResolvedValueOnce(newCompany)
@@ -165,17 +177,20 @@ describe('Recruiter/Company/Kintone main flows', () => {
 		const recruiter = { id: 205, update: jest.fn().mockResolvedValue(true) }
 		Company.findByPk.mockResolvedValue(company)
 		Recruiter.findByPk.mockResolvedValue(recruiter)
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(null)
 
 		await CompanyService.assignRecruiter(50, 205)
 
-		expect(recruiter.update).toHaveBeenCalledWith({ companyId: 50 })
-		expect(company.update).toHaveBeenCalledWith({ parent_recruiter_id: 205 })
+		expect(recruiter.update).toHaveBeenCalledWith({ companyId: 50 }, expect.any(Object))
+		expect(company.update).toHaveBeenCalledWith({ parent_recruiter_id: 205 }, expect.any(Object))
+		expect(pushSpy).toHaveBeenCalledWith(recruiter)
 	})
 
 	test('Unassigning parent recruiter promotes next recruiter in company', async () => {
 		const recruiterToUnassign = { id: 205, companyId: 50, update: jest.fn().mockResolvedValue(true) }
 		const nextRecruiter = { id: 206, companyId: 50 }
 		const company = { id: 50, parent_recruiter_id: 205, update: jest.fn().mockResolvedValue(true) }
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(null)
 
 		Recruiter.findOne
 			.mockResolvedValueOnce(recruiterToUnassign) // for finding recruiter to unassign
@@ -184,8 +199,80 @@ describe('Recruiter/Company/Kintone main flows', () => {
 
 		await CompanyService.unassignRecruiter(50, 205)
 
-		expect(recruiterToUnassign.update).toHaveBeenCalledWith({ companyId: null })
-		expect(company.update).toHaveBeenCalledWith({ parent_recruiter_id: 206 })
+		expect(recruiterToUnassign.update).toHaveBeenCalledWith({ companyId: null }, expect.any(Object))
+		expect(company.update).toHaveBeenCalledWith({ parent_recruiter_id: 206 }, expect.any(Object))
+		expect(pushSpy).toHaveBeenCalledWith(recruiterToUnassign)
+	})
+
+	test('Reassigning a parent recruiter updates the previous company parent', async () => {
+		const previousCompany = { id: 40, parent_recruiter_id: 205, update: jest.fn().mockResolvedValue(true) }
+		const newCompany = { id: 50, parent_recruiter_id: null, update: jest.fn().mockResolvedValue(true) }
+		const recruiter = { id: 205, companyId: 40, update: jest.fn().mockResolvedValue(true) }
+		const remainingRecruiter = { id: 206 }
+		Company.findByPk.mockImplementation(id => Promise.resolve(id === 40 ? previousCompany : newCompany))
+		Recruiter.findByPk.mockResolvedValue(recruiter)
+		Recruiter.findOne.mockResolvedValue(remainingRecruiter)
+		jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(null)
+
+		await CompanyService.assignRecruiter(50, 205)
+
+		expect(Recruiter.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 40, id: expect.any(Object) }, transaction: expect.any(Object) }))
+		expect(previousCompany.update).toHaveBeenCalledWith({ parent_recruiter_id: 206 }, expect.any(Object))
+		expect(recruiter.update).toHaveBeenCalledWith({ companyId: 50 }, expect.any(Object))
+	})
+
+	test('Kintone sync failures are surfaced after persisting the Portfolio assignment', async () => {
+		const company = { id: 50, parent_recruiter_id: null, update: jest.fn().mockResolvedValue(true) }
+		const recruiter = { id: 205, update: jest.fn().mockResolvedValue(true) }
+		Company.findByPk.mockResolvedValue(company)
+		Recruiter.findByPk.mockResolvedValue(recruiter)
+		jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(false)
+
+		await expect(CompanyService.assignRecruiter(50, 205)).rejects.toMatchObject({ status: 502 })
+		expect(recruiter.update).toHaveBeenCalledWith({ companyId: 50 }, expect.any(Object))
+	})
+
+	test('Renaming a company mirrors its new name to every assigned recruiter', async () => {
+		const company = {
+			id: 50,
+			company_name: 'Old Name',
+			update: jest.fn().mockImplementation(async data => Object.assign(company, data)),
+		}
+		const recruiters = [
+			{ id: 205, companyId: 50, kintone_id: '905' },
+			{ id: 206, companyId: 50, kintone_id: '906' },
+		]
+		Company.findByPk.mockResolvedValue(company)
+		Company.findOne.mockResolvedValue(null)
+		Recruiter.findAll.mockResolvedValue(recruiters)
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(true)
+
+		await CompanyService.updateCompany(50, { company_name: 'New Name' }, { isAdmin: true })
+
+		expect(Recruiter.findAll).toHaveBeenCalledWith({ where: { companyId: 50 } })
+		expect(pushSpy).toHaveBeenCalledTimes(2)
+		expect(pushSpy).toHaveBeenNthCalledWith(1, recruiters[0])
+		expect(pushSpy).toHaveBeenNthCalledWith(2, recruiters[1])
+	})
+
+	test('Deleting a company unassigns its recruiters and clears their Kintone company', async () => {
+		const company = { id: 50, update: jest.fn().mockResolvedValue(true) }
+		const recruiters = [
+			{ id: 205, companyId: 50, kintone_id: '905', setDataValue: jest.fn() },
+			{ id: 206, companyId: 50, kintone_id: '906', setDataValue: jest.fn() },
+		]
+		Company.findByPk.mockResolvedValue(company)
+		Company.destroy.mockResolvedValue(1)
+		Recruiter.findAll.mockResolvedValue(recruiters)
+		Recruiter.update.mockResolvedValue([2])
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(true)
+
+		await CompanyService.deleteCompany(50)
+
+		expect(Recruiter.update).toHaveBeenCalledWith({ companyId: null }, expect.objectContaining({ where: { companyId: 50 }, transaction: expect.any(Object) }))
+		expect(recruiters.map(recruiter => recruiter.companyId)).toEqual([null, null])
+		expect(recruiters[0].setDataValue).toHaveBeenCalledWith('company', null)
+		expect(pushSpy).toHaveBeenCalledTimes(2)
 	})
 
 	test('Webhook ADD_RECORD flow can create recruiter with company resolved via findOrCreate', async () => {
@@ -310,6 +397,68 @@ describe('Recruiter/Company/Kintone main flows', () => {
 			expect.objectContaining({ where: { id: 42 } })
 		)
 		expect(pushSpy).toHaveBeenCalledWith(freshRecruiter)
+	})
+
+	test('Company-name-only changes are mirrored to Kintone', async () => {
+		const recruiter = {
+			id: 8,
+			companyId: 42,
+			kintone_id: '908',
+			update: jest.fn().mockResolvedValue(true),
+		}
+		Recruiter.findByPk.mockResolvedValue(recruiter)
+		Company.findByPk.mockResolvedValue({ id: 42, company_name: 'Old Name' })
+		Company.findOne.mockResolvedValue(null)
+		Company.update.mockResolvedValue([1])
+		const freshRecruiter = { id: 8, kintone_id: '908', company: { id: 42, company_name: 'New Name' } }
+		jest.spyOn(RecruiterService, 'getRecruiterById').mockResolvedValue(freshRecruiter)
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(true)
+
+		await RecruiterService.updateRecruiter(8, { company: { company_name: 'New Name' } })
+
+		expect(pushSpy).toHaveBeenCalledWith(freshRecruiter)
+	})
+
+	test('Kintone webhook cannot override the Portfolio company assignment', async () => {
+		const recruiter = {
+			id: 12,
+			kintone_id: '912',
+			companyId: 50,
+			update: jest.fn().mockResolvedValue(true),
+		}
+		Recruiter.findOne.mockResolvedValue(recruiter)
+		Company.findByPk.mockResolvedValue({ id: 50, company_name: 'Portfolio Company' })
+		const freshRecruiter = { id: 12, kintone_id: '912', companyId: 50, company: { company_name: 'Portfolio Company' } }
+		jest.spyOn(RecruiterService, 'getRecruiterById').mockResolvedValue(freshRecruiter)
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(true)
+
+		await RecruiterService.updateRecruiterByKintoneId('912', {
+			first_name: 'Updated',
+			company_name: 'Stale Kintone Company',
+		})
+
+		expect(recruiter.update).toHaveBeenCalledWith({ first_name: 'Updated' }, expect.any(Object))
+		expect(recruiter.companyId).toBe(50)
+		expect(pushSpy).toHaveBeenCalledWith(freshRecruiter)
+	})
+
+	test('Kintone unassigned placeholder does not change or re-sync a Portfolio unassignment', async () => {
+		const recruiter = {
+			id: 13,
+			kintone_id: '913',
+			companyId: null,
+			update: jest.fn().mockResolvedValue(true),
+		}
+		Recruiter.findOne.mockResolvedValue(recruiter)
+		const pushSpy = jest.spyOn(RecruiterService, 'pushUpdateToKintone').mockResolvedValue(true)
+
+		await RecruiterService.updateRecruiterByKintoneId('913', {
+			company_name: '-',
+		})
+
+		expect(recruiter.update).toHaveBeenCalledWith({}, expect.any(Object))
+		expect(recruiter.companyId).toBeNull()
+		expect(pushSpy).not.toHaveBeenCalled()
 	})
 
 	test('Recruiter cannot change isPartner through updateRecruiter', async () => {

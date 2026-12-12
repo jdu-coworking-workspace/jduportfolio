@@ -1,6 +1,31 @@
 const { Op } = require('sequelize')
-const { Company, Recruiter, UserFile } = require('../models')
+const { Company, Recruiter, UserFile, sequelize } = require('../models')
 const { COMPANY_UPDATABLE_FIELDS, pickFields } = require('../utils/recruiterCompanyFields')
+
+const syncRecruiterCompanyToKintone = async recruiter => {
+	const RecruiterService = require('./recruiterService')
+	return await RecruiterService.pushUpdateToKintone(recruiter)
+}
+
+const throwKintoneSyncError = failedCount => {
+	if (failedCount > 0) {
+		const detail = failedCount > 1 ? ` for ${failedCount} recruiter(s)` : ''
+		const error = new Error(`Portfolio changes were saved, but synchronization to Kintone failed${detail}.`)
+		error.status = 502
+		throw error
+	}
+}
+
+const syncRecruitersToKintone = async recruiters => {
+	let failedCount = 0
+	for (const recruiter of recruiters) {
+		if ((await syncRecruiterCompanyToKintone(recruiter)) === false) {
+			failedCount += 1
+		}
+	}
+
+	throwKintoneSyncError(failedCount)
+}
 
 const recruitersInclude = {
 	model: Recruiter,
@@ -196,7 +221,12 @@ class CompanyService {
 			}
 		}
 
+		const companyNameIncluded = companyData.company_name !== undefined
 		await company.update(companyData)
+		if (companyNameIncluded) {
+			const recruiters = await Recruiter.findAll({ where: { companyId: id } })
+			await syncRecruitersToKintone(recruiters)
+		}
 		return await CompanyService.getCompanyById(id)
 	}
 
@@ -205,13 +235,37 @@ class CompanyService {
 	 * (companyId becomes NULL via FK ON DELETE SET NULL).
 	 */
 	static async deleteCompany(id) {
-		await Company.update({ parent_recruiter_id: null }, { where: { id } })
-		const deleted = await Company.destroy({ where: { id } })
-		if (!deleted) {
-			const error = new Error('Company not found')
-			error.status = 404
-			throw error
+		let recruitersToSync = []
+		let deleted
+		await sequelize.transaction(async transaction => {
+			const company = await Company.findByPk(id, { transaction })
+			if (!company) {
+				const error = new Error('Company not found')
+				error.status = 404
+				throw error
+			}
+
+			recruitersToSync = await Recruiter.findAll({
+				where: { companyId: id },
+				transaction,
+			})
+			await Recruiter.update({ companyId: null }, { where: { companyId: id }, transaction })
+			await company.update({ parent_recruiter_id: null }, { transaction })
+			deleted = await Company.destroy({ where: { id }, transaction })
+			if (!deleted) {
+				const error = new Error('Company not found')
+				error.status = 404
+				throw error
+			}
+		})
+
+		for (const recruiter of recruitersToSync) {
+			recruiter.companyId = null
+			if (typeof recruiter.setDataValue === 'function') {
+				recruiter.setDataValue('company', null)
+			}
 		}
+		await syncRecruitersToKintone(recruitersToSync)
 		return deleted
 	}
 
@@ -220,26 +274,44 @@ class CompanyService {
 	 * If the company has no parent_recruiter_id, sets the newly assigned recruiter as parent.
 	 */
 	static async assignRecruiter(companyId, recruiterId) {
-		const company = await Company.findByPk(companyId)
-		if (!company) {
-			const error = new Error('Company not found')
-			error.status = 404
-			throw error
-		}
+		let recruiterToSync
+		await sequelize.transaction(async transaction => {
+			const company = await Company.findByPk(companyId, { transaction })
+			if (!company) {
+				const error = new Error('Company not found')
+				error.status = 404
+				throw error
+			}
 
-		const recruiter = await Recruiter.findByPk(recruiterId)
-		if (!recruiter) {
-			const error = new Error('Recruiter not found')
-			error.status = 404
-			throw error
-		}
+			const recruiter = await Recruiter.findByPk(recruiterId, { transaction })
+			if (!recruiter) {
+				const error = new Error('Recruiter not found')
+				error.status = 404
+				throw error
+			}
 
-		await recruiter.update({ companyId: company.id })
+			if (recruiter.companyId && Number(recruiter.companyId) !== Number(company.id)) {
+				const previousCompany = await Company.findByPk(recruiter.companyId, { transaction })
+				if (previousCompany && Number(previousCompany.parent_recruiter_id) === Number(recruiter.id)) {
+					const remainingRecruiter = await Recruiter.findOne({
+						where: { companyId: recruiter.companyId, id: { [Op.ne]: recruiter.id } },
+						order: [['createdAt', 'ASC']],
+						transaction,
+					})
+					await previousCompany.update({ parent_recruiter_id: remainingRecruiter ? remainingRecruiter.id : null }, { transaction })
+				}
+			}
 
-		if (!company.parent_recruiter_id) {
-			await company.update({ parent_recruiter_id: recruiter.id })
-		}
+			await recruiter.update({ companyId: company.id }, { transaction })
 
+			if (!company.parent_recruiter_id) {
+				await company.update({ parent_recruiter_id: recruiter.id }, { transaction })
+			}
+
+			recruiterToSync = recruiter
+		})
+
+		throwKintoneSyncError((await syncRecruiterCompanyToKintone(recruiterToSync)) === false ? 1 : 0)
 		return await CompanyService.getCompanyById(companyId)
 	}
 
@@ -249,25 +321,34 @@ class CompanyService {
 	 * remaining recruiter in the company, or null if none remain.
 	 */
 	static async unassignRecruiter(companyId, recruiterId) {
-		const recruiter = await Recruiter.findOne({
-			where: { id: recruiterId, companyId },
-		})
-		if (!recruiter) {
-			const error = new Error('Recruiter not found in this company')
-			error.status = 404
-			throw error
-		}
-
-		await recruiter.update({ companyId: null })
-
-		const company = await Company.findByPk(companyId)
-		if (company && company.parent_recruiter_id === Number(recruiterId)) {
-			const remaining = await Recruiter.findOne({
-				where: { companyId },
-				order: [['createdAt', 'ASC']],
+		let recruiterToSync
+		await sequelize.transaction(async transaction => {
+			const recruiter = await Recruiter.findOne({
+				where: { id: recruiterId, companyId },
+				transaction,
 			})
-			await company.update({ parent_recruiter_id: remaining ? remaining.id : null })
-		}
+			if (!recruiter) {
+				const error = new Error('Recruiter not found in this company')
+				error.status = 404
+				throw error
+			}
+
+			await recruiter.update({ companyId: null }, { transaction })
+
+			const company = await Company.findByPk(companyId, { transaction })
+			if (company && Number(company.parent_recruiter_id) === Number(recruiterId)) {
+				const remaining = await Recruiter.findOne({
+					where: { companyId },
+					order: [['createdAt', 'ASC']],
+					transaction,
+				})
+				await company.update({ parent_recruiter_id: remaining ? remaining.id : null }, { transaction })
+			}
+
+			recruiterToSync = recruiter
+		})
+
+		throwKintoneSyncError((await syncRecruiterCompanyToKintone(recruiterToSync)) === false ? 1 : 0)
 
 		return await CompanyService.getCompanyById(companyId)
 	}

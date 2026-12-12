@@ -8,10 +8,9 @@ class RecruiterController {
 	/**
 	 * Webhook handler for Kintone events.
 	 *
-	 * The Kintone payload is a single flat record containing both personal
-	 * fields (recruiterEmail, recruiterFirstName...) and the company name
-	 * (recruiterCompany). The service layer resolves the company via
-	 * findOrCreate(company_name) and links Company.id to Recruiter.companyId.
+	 * Kintone creates may establish the initial company link. For existing
+	 * recruiters, Portfolio owns the company assignment and mismatches are synced
+	 * back to Kintone.
 	 */
 	static async webhookHandler(req, res) {
 		try {
@@ -67,8 +66,7 @@ class RecruiterController {
 						last_name: record.recruiterLastName?.value,
 						phone: record.recruiterPhone?.value,
 						kintone_id: record['$id']?.value,
-						// Company info — if the name changed, the service re-links
-						// the recruiter to the (found-or-created) company
+						// Compare with the authoritative Portfolio assignment.
 						company_name: record.recruiterCompany?.value,
 					}
 					const updatedRecruiter = await RecruiterService.updateRecruiterByKintoneId(record['$id']?.value, recruiterData)

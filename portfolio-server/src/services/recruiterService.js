@@ -17,6 +17,17 @@ const companyInclude = (attributes = null) => ({
 	...(attributes ? { attributes } : {}),
 })
 
+const normalizeCompanyName = companyName => {
+	const normalized = String(companyName ?? '').trim()
+	return normalized && normalized !== '-' && normalized !== '未設定' ? normalized : null
+}
+
+const createKintoneSyncError = () => {
+	const error = new Error('Recruiter changes were saved in Portfolio, but synchronization to Kintone failed.')
+	error.status = 502
+	return error
+}
+
 class RecruiterService {
 	/**
 	 * Finds an existing company or creates a new one.
@@ -393,6 +404,7 @@ class RecruiterService {
 			// Did any Kintone-mirrored personal field change?
 			const kintoneRelevant = ['email', 'first_name', 'last_name', 'phone']
 			const personalChanged = kintoneRelevant.some(f => personalData[f] !== undefined)
+			const companyNameChanged = companyData.company_name !== undefined
 
 			await sequelize.transaction(async transaction => {
 				await recruiter.update(personalData, { transaction })
@@ -411,11 +423,14 @@ class RecruiterService {
 			// Return fresh state with company included
 			const fresh = await RecruiterService.getRecruiterById(id, false, true)
 
-			// Best-effort mirror of personal changes to Kintone (web path only).
+			// Mirror mapped personal/company-name changes to Kintone (web path only).
 			// The webhook path (updateRecruiterByKintoneId) never calls this, so
 			// the Kintone echo cannot loop back into another push.
-			if (personalChanged && recruiter.kintone_id) {
-				await RecruiterService.pushUpdateToKintone(fresh)
+			if ((personalChanged || companyNameChanged) && recruiter.kintone_id) {
+				const synced = await RecruiterService.pushUpdateToKintone(fresh)
+				if (synced === false) {
+					throw createKintoneSyncError()
+				}
 			}
 
 			return fresh
@@ -426,24 +441,28 @@ class RecruiterService {
 	}
 
 	/**
-	 * Best-effort push of a recruiter's personal fields to Kintone.
-	 * Never throws — a Kintone outage must not block a DB update. The next
-	 * scheduled sync reconciles any drift.
+	 * Push a recruiter's mapped fields to Kintone. Returns false on failure so
+	 * callers can report that the Portfolio update was saved but not mirrored.
 	 * Only runs in production to prevent polluting Kintone during local development.
 	 */
 	static async pushUpdateToKintone(recruiter) {
 		if (process.env.NODE_ENV !== 'production') {
 			console.log(`[RECRUITER][pushUpdateToKintone] Skipping Kintone update — NODE_ENV is not "production".`)
-			return
+			return null
+		}
+		if (!recruiter?.kintone_id) {
+			return null
 		}
 		try {
 			const KintoneService = require('./kintoneService')
 			const { toKintoneRecord } = require('../utils/recruiterKintoneMapper')
-			const company = recruiter.company || (recruiter.companyId ? await Company.findByPk(recruiter.companyId) : null)
+			const company = recruiter.companyId ? await Company.findByPk(recruiter.companyId) : null
 			const payload = toKintoneRecord(recruiter, company)
 			await KintoneService.updateRecord('recruiters', recruiter.kintone_id, payload)
+			return true
 		} catch (error) {
 			console.error(`[RECRUITER][pushUpdateToKintone] failed for kintone_id ${recruiter.kintone_id}:`, error.message)
+			return false
 		}
 	}
 
@@ -505,25 +524,35 @@ class RecruiterService {
 	}
 
 	/**
-	 * Webhook (UPDATE_RECORD): updates personal fields by kintone_id and
-	 * re-links the company if the company name changed in Kintone.
-	 * DB-only — never pushes back to Kintone (prevents an update echo loop).
+	 * Webhook (UPDATE_RECORD): updates personal fields by kintone_id. The
+	 * Portfolio company assignment is authoritative; mismatched Kintone values
+	 * are corrected without changing companyId.
 	 */
 	static async updateRecruiterByKintoneId(kintoneId, data) {
-		const { company_name, isPartner, ...personal } = data
+		const { company_name, ...personal } = data
 
 		const recruiter = await Recruiter.findOne({ where: { kintone_id: kintoneId } })
 		if (!recruiter) return null
 
-		return await sequelize.transaction(async transaction => {
-			if (company_name) {
-				const company = await RecruiterService.resolveCompany({ company_name }, transaction)
-				personal.companyId = company ? company.id : recruiter.companyId
+		let companyAssignmentChanged = false
+		await sequelize.transaction(async transaction => {
+			if (company_name !== undefined) {
+				const company = recruiter.companyId ? await Company.findByPk(recruiter.companyId, { transaction }) : null
+				companyAssignmentChanged = normalizeCompanyName(company_name) !== normalizeCompanyName(company?.company_name)
 			}
 
 			await recruiter.update(personal, { transaction })
-			return recruiter
 		})
+
+		if (companyAssignmentChanged) {
+			const fresh = await RecruiterService.getRecruiterById(recruiter.id, false, true)
+			const synced = await RecruiterService.pushUpdateToKintone(fresh)
+			if (synced === false) {
+				throw createKintoneSyncError()
+			}
+		}
+
+		return recruiter
 	}
 
 	static async deleteRecruiterByKintoneId(kintoneId) {

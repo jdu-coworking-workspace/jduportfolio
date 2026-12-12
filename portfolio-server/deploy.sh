@@ -155,7 +155,7 @@ DEPLOY_COMMANDS="cd $EC2_PATH && \
   echo 'Creating logs directory...' && \
   mkdir -p logs && \
   echo 'Running database migrations...' && \
-  npm run migrate || echo 'Warning: Migrations failed or no new migrations' && \
+  npm run migrate || { echo 'ERROR: Database migrations failed'; exit 1; } && \
   echo 'Starting PM2 service...' && \
   pm2 delete $PM2_SERVICE_NAME 2>/dev/null || echo 'No existing PM2 process to delete' && \
   pm2 start ecosystem.config.js --env ${DEPLOY_ENV:-development} --update-env || { echo 'ERROR: Failed to start PM2 service'; exit 1; } && \
